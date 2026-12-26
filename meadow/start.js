@@ -5,6 +5,7 @@ const TAPE_RATE = 30;
 const SIZES = [1, 0.75, 0.5, 0.35];
 const HIGHEST = 1080;
 const SLOW = 1000 / 40;
+const [CALM, WARMEST] = [10, 20000];
 const seen = (window.seen = { stage: "loading", pictures: 0 });
 const [canvas, cover, note, play, keys] = ["canvas", "cover", "note", "play", "keys"].map((id) =>
   document.getElementById(id));
@@ -69,6 +70,19 @@ const begin = async () => {
   check();
 };
 
+const warm = async () => {
+  const from = performance.now();
+  let [last, calm] = [from, 0];
+  while (calm < CALM && last - from < WARMEST) {
+    const now = await new Promise(requestAnimationFrame);
+    calm = now - last < 250 ? calm + 1 : 0;
+    last = now;
+    stage.step(0.001);
+    stage.draw(0);
+    check();
+  }
+  seen.warm_ms = performance.now() - from;
+};
 const tape = () => {
   cover.hidden = true;
   const again = () => {
@@ -158,6 +172,7 @@ const start = async () => {
 try {
   await begin();
   if (asked === null) {
+    await warm();
     [note.textContent, play.hidden, keys.hidden] = ["Bring three crystals to the stone circle.", false, false];
     seen.stage = "ready";
     play.onclick = start;
