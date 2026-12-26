@@ -1,6 +1,7 @@
 import { Home, listed } from "./home.js";
-import { needs, part, plain } from "./needs.js";
+import { handheld, needs, part, plain } from "./needs.js";
 import { Speaker } from "./speaker.js";
+import { Thumbs } from "./thumbs.js";
 
 const LONGEST = 0.05;
 const TAPE_RATE = 30;
@@ -13,6 +14,7 @@ const [canvas, cover, note, play, keys] = ["canvas", "cover", "note", "play", "k
   document.getElementById(id));
 const [asked, bot] = ["picture", "bot"].map((n) => new URLSearchParams(location.search).get(n));
 let stage, speaker, home, skald, size = 0, gone = false;
+const thumbs = new Thumbs(canvas, () => stage?.resize(...wanted()));
 
 const failed = (error) => {
   if (gone) return;
@@ -41,7 +43,7 @@ const counted = (answer) => {
 };
 const bytes = async (name) => new Uint8Array(await (await load(name)).arrayBuffer());
 const wanted = () => {
-  const [w, h] = [innerWidth * devicePixelRatio, innerHeight * devicePixelRatio];
+  const [w, h] = [canvas.clientWidth * devicePixelRatio, canvas.clientHeight * devicePixelRatio];
   const k = SIZES[size] * Math.min(1, HIGHEST / h);
   return [Math.max(Math.round(w * k), 320), Math.max(Math.round(h * k), 180)];
 };
@@ -58,13 +60,13 @@ const check = () => {
 const begin = async () => {
   await needs();
   const from = performance.now();
-  const [made, { attach }] = await part(Promise.all([import("./web_draw.js"), import("./wasi.js")]));
-  skald = made;
-  if (listed) home = await Home.open();
+  const parts = part(Promise.all([import("./web_draw.js"), import("./wasi.js")]));
+  const [[made, { attach }], own] = await Promise.all([parts, listed && Home.open()]);
+  [skald, home] = [made, own];
   const [module, file, shaders] = await Promise.all(home ? [
-    skald.default({ module_or_path: home.program() }),
+    skald.default({ module_or_path: home.program.answer }).catch((e) => { throw home.program.wrong ?? e; }),
     new Uint8Array(),
-    home.shaders(),
+    home.shaders.answer.then((a) => a.text()).catch((e) => { throw home.shaders.wrong ?? e; }),
   ] : [
     skald.default({ module_or_path: load("web_draw_bg.wasm").then(counted) }),
     bytes(asked === null ? "game.skp" : "scene.tape"),
@@ -117,15 +119,6 @@ const game = () => {
     if (seen.error || gone) return;
     const past = now - last;
     last = now;
-    const begun = performance.now();
-    stage.step(Math.min(Math.max(past / 1000, 0.001), LONGEST));
-    seen.step_ms = performance.now() - begun;
-    if (stage.draw(0)) seen.pictures += 1;
-    home?.tend(canvas);
-    seen.draw_ms = performance.now() - begun - seen.step_ms;
-    speaker?.feed(stage);
-    seen.sound_ms = performance.now() - begun - seen.step_ms - seen.draw_ms;
-    check();
     times.push(past);
     if (times.length === 60) {
       const middle = times.splice(0).sort((a, b) => a - b)[30];
@@ -136,6 +129,16 @@ const game = () => {
       }
       seen.note = stage.note();
     }
+    const begun = performance.now();
+    stage.step(Math.min(Math.max(past / 1000, 0.001), LONGEST));
+    seen.step_ms = performance.now() - begun;
+    if (stage.draw(0)) seen.pictures += 1;
+    home?.tend(canvas);
+    thumbs.tend();
+    seen.draw_ms = performance.now() - begun - seen.step_ms;
+    speaker?.feed(stage);
+    seen.sound_ms = performance.now() - begun - seen.step_ms - seen.draw_ms;
+    check();
     seen.heard = speaker?.heard;
     requestAnimationFrame((t) => guarded(() => again(t)));
   };
@@ -147,29 +150,34 @@ const listen = () => {
     if (down && (e.ctrlKey || e.metaKey || /^F\d+$/.test(e.code))) return;
     e.preventDefault();
     if (down) speaker?.rest(false);
+    if (down && e.code) thumbs.show(false);
     if (!e.repeat) stage.key(e.code, down);
   };
   const names = ["MouseLeft", "MouseMiddle", "MouseRight", "MouseBack", "MouseForward"];
-  const button = (e) => names[e.button] && stage.key(names[e.button], e.type === "pointerdown");
+  const button = (e) => e.pointerType !== "touch" && names[e.button] && stage.key(names[e.button], e.type === "pointerdown");
   addEventListener("keydown", key);
   addEventListener("keyup", key);
   canvas.addEventListener("pointerdown", button);
   addEventListener("pointerup", button);
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   canvas.addEventListener("pointermove", (e) => {
-    const k = 1080 / innerHeight;
+    if (e.pointerType === "touch") return;
+    const k = 1080 / canvas.clientHeight;
     stage.point(e.clientX * k, e.clientY * k);
   });
   canvas.addEventListener("wheel", (e) => stage.scroll(-Math.sign(e.deltaY)), { passive: true });
-  addEventListener("blur", () => stage.let_go());
+  ["pointerdown", "pointerup", "touchend"].forEach((name) => addEventListener(name, () => speaker?.rest(false)));
+  addEventListener("blur", () => { thumbs.free(); stage.let_go(); });
   addEventListener("resize", () => stage.resize(...wanted()));
   document.addEventListener("visibilitychange", () => speaker?.rest(document.hidden));
 };
-const start = async () => {
+const start = async (e) => {
+  if (e?.pointerType === "touch") thumbs.show(true);
   removeEventListener("keydown", start);
   play.onclick = null;
   cover.hidden = true;
   canvas.focus();
+  if (thumbs.on && !handheld()) document.documentElement.requestFullscreen?.({ navigationUI: "hidden" }).catch(() => {});
   seen.stage = "playing";
   try {
     speaker = await Speaker.open();
@@ -178,6 +186,7 @@ const start = async () => {
     console.warn("There is no sound:", error);
   }
   listen();
+  thumbs.begin(stage);
   if (bot) stage.bot(bot);
   home?.begin(skald, stage);
   game();
